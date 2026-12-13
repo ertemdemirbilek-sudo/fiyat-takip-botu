@@ -1,0 +1,53 @@
+name: Fiyat Takip Botu (10 Dakikada Bir)
+
+on:
+  schedule:
+    # Her 10 dakikada bir otomatik çalışır
+    - cron: "*/10 * * * *"
+  # GitHub Actions sekmesinden tek tıkla manuel test edebilmek için
+  workflow_dispatch:
+
+concurrency:
+  group: fiyat-takip-tarama
+  cancel-in-progress: false
+
+jobs:
+  tarama:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Depo dosyalarını indir
+        uses: actions/checkout@v4
+
+      - name: Python 3.13 kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Kütüphaneleri yükle
+        run: pip install -r requirements.txt
+
+      - name: Veritabanını önceki turdan geri yükle
+        uses: actions/cache/restore@v4
+        with:
+          path: data/fiyat_takip.db
+          key: fiyat-db-${{ github.run_id }}
+          restore-keys: |
+            fiyat-db-
+
+      - name: Fiyatları kontrol et ve Telegram komutlarını işle
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+          CHECK_INTERVAL_MINUTES: "10"
+        run: python run_once.py
+
+      - name: Güncel veritabanını kaydet
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/fiyat_takip.db
+          key: fiyat-db-${{ github.run_id }}
