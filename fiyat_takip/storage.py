@@ -226,12 +226,20 @@ class ProductStorage:
             ).fetchone()
             return self._row_to_product(row), True
 
-    def list_products(self, chat_id: int) -> list[TrackedProduct]:
+    def list_products(
+        self, chat_id: int, site: str | None = None
+    ) -> list[TrackedProduct]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM products WHERE chat_id = ? ORDER BY id ASC",
-                (chat_id,),
-            ).fetchall()
+            if site is not None:
+                rows = conn.execute(
+                    "SELECT * FROM products WHERE chat_id = ? AND site = ? ORDER BY id ASC",
+                    (chat_id, site),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM products WHERE chat_id = ? ORDER BY id ASC",
+                    (chat_id,),
+                ).fetchall()
         return [self._row_to_product(row) for row in rows]
 
     def get_all_products(self) -> list[TrackedProduct]:
@@ -571,27 +579,31 @@ class ProductStorage:
             return self._row_to_ddr5_item(row), False, evaluation
 
     def list_ddr5_items(
-        self, chat_id: int, capacity_gb: int | None = None
+        self,
+        chat_id: int,
+        capacity_gb: int | None = None,
+        site: str | None = None,
     ) -> list[TrackedDdr5Ram]:
+        conditions = ["chat_id = ?"]
+        params: list[object] = [chat_id]
+        if capacity_gb is not None:
+            conditions.append("capacity_gb = ?")
+            params.append(capacity_gb)
+        if site is not None:
+            conditions.append("site = ?")
+            params.append(site)
+
+        where_sql = " AND ".join(conditions)
+        order_sql = (
+            "last_price ASC"
+            if (capacity_gb is not None or site is not None)
+            else "capacity_gb ASC, last_price ASC"
+        )
         with self._connect() as conn:
-            if capacity_gb is not None:
-                rows = conn.execute(
-                    """
-                    SELECT * FROM ddr5_items
-                    WHERE chat_id = ? AND capacity_gb = ?
-                    ORDER BY last_price ASC
-                    """,
-                    (chat_id, capacity_gb),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT * FROM ddr5_items
-                    WHERE chat_id = ?
-                    ORDER BY capacity_gb ASC, last_price ASC
-                    """,
-                    (chat_id,),
-                ).fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM ddr5_items WHERE {where_sql} ORDER BY {order_sql}",
+                tuple(params),
+            ).fetchall()
         return [self._row_to_ddr5_item(row) for row in rows]
 
     def get_ddr5_stats(self, chat_id: int) -> dict[str, dict[str, int]]:

@@ -40,6 +40,79 @@ LOGGER = logging.getLogger("fiyat_takip")
 DEFAULT_DROP_PERCENT = 30.0
 ERROR_ALERT_THRESHOLD = 3
 
+SITE_ALIASES: dict[str, str] = {
+    "akakce": "akakce",
+    "akakcecom": "akakce",
+    "gaming": "gaminggentr",
+    "gaminggen": "gaminggentr",
+    "gaminggentr": "gaminggentr",
+    "vatan": "vatanbilgisayar",
+    "vatanbilgisayar": "vatanbilgisayar",
+    "vatanbilgisayarcom": "vatanbilgisayar",
+    "itopya": "itopya",
+    "itopyacom": "itopya",
+    "gamegaraj": "gamegaraj",
+    "gamegarajcom": "gamegaraj",
+    "incehesap": "incehesap",
+    "incehesapcom": "incehesap",
+    "hepsiburada": "hepsiburada",
+    "hb": "hepsiburada",
+    "hepsiburadacom": "hepsiburada",
+}
+
+
+def resolve_site_alias(raw: str) -> str | None:
+    """Kullanıcının yazdığı site adını/kısaltmasını standart site anahtarına çevirir."""
+    tr_map = str.maketrans("çğıİöşüÇĞÖŞÜ", "cgiiosucgosu")
+    cleaned = raw.strip().translate(tr_map).lower()
+    cleaned = "".join(ch for ch in cleaned if ch.isalnum())
+    if not cleaned:
+        return None
+    if cleaned in SITE_ALIASES:
+        return SITE_ALIASES[cleaned]
+    for alias, site_key in SITE_ALIASES.items():
+        if alias.startswith(cleaned) and len(cleaned) >= 3:
+            return site_key
+    return None
+
+
+def parse_ddr5_filter_args(
+    args: list[str],
+) -> tuple[str | None, int | None, str | None]:
+    """Komut argümanlarından (site, kapasite_gb, hata_mesaji) ayrıştırır."""
+    site_filter: str | None = None
+    capacity_filter: int | None = None
+
+    for arg in args:
+        raw_cap = arg.strip().lower().replace("gb", "")
+        if raw_cap.isdigit():
+            cap = int(raw_cap)
+            if cap in TARGET_DDR5_CAPACITIES_GB:
+                capacity_filter = cap
+                continue
+            return (
+                None,
+                None,
+                "⚠️ Geçersiz kapasite. <code>16</code>, <code>24</code>, "
+                "<code>32</code> veya <code>48</code> yazabilirsiniz.",
+            )
+
+        resolved = resolve_site_alias(arg)
+        if resolved is not None:
+            site_filter = resolved
+            continue
+
+        valid_sites = "<code>akakce</code>, <code>gaming</code>, <code>vatan</code>, <code>itopya</code>, <code>gamegaraj</code>"
+        return (
+            None,
+            None,
+            f"⚠️ Bilinmeyen filtre: <b>{html.escape(arg)}</b>\n"
+            f"Geçerli siteler: {valid_sites}\n"
+            "Geçerli kapasiteler: <code>16</code>, <code>24</code>, <code>32</code>, <code>48</code>",
+        )
+
+    return site_filter, capacity_filter, None
+
 
 def _parse_percent(raw: str) -> float | None:
     cleaned = raw.strip().replace("%", "").replace(",", ".")
@@ -258,13 +331,16 @@ class PriceTrackerBot:
         text = (
             "📘 <b>Komut Listesi</b>\n\n"
             "<b>🧠 DDR5 RAM (16/24/32/48 GB) Otomatik Takibi:</b>\n"
-            "• <code>/ddr5 [yüzde]</code> — DDR5 RAM taramasını açar ve hemen tarar (ör. <code>/ddr5 10</code>).\n"
-            "• <code>/ddr5liste [16|24|32|48]</code> — Takip edilen DDR5 RAM'leri gösterir (ör. <code>/ddr5liste 32</code>).\n"
-            "• <code>/ddr5oran &lt;yüzde&gt;</code> — DDR5 RAM bildirim yüzdesini değiştirir (ör. <code>/ddr5oran 15</code>).\n"
+            "• <code>/ddr5 [yüzde]</code> — DDR5 RAM taramasını açar ve hemen tarar (ör. <code>/ddr5 30</code>).\n"
+            "• <code>/ddr5liste [site] [16|24|32|48]</code> — Takip edilen DDR5 RAM'leri gösterir.\n"
+            "  Örnekler: <code>/ddr5liste 32</code> · <code>/ddr5liste akakce</code> · <code>/ddr5liste akakce 32</code>\n"
+            "• <code>/site [site_adı] [kapasite]</code> — Siteye göre hızlı sorgulama yapar.\n"
+            "  Örnekler: <code>/site</code> · <code>/site akakce</code> · <code>/site gaming 32</code>\n"
+            "• <code>/ddr5oran &lt;yüzde&gt;</code> — DDR5 RAM bildirim yüzdesini değiştirir (ör. <code>/ddr5oran 20</code>).\n"
             "• <code>/ddr5kapat</code> — Otomatik DDR5 RAM takibini durdurur.\n\n"
             "<b>🔗 Tekil Ürün Takibi:</b>\n"
             "• <code>/ekle &lt;link&gt; &lt;yüzde&gt;</code> — Tekil ürün ekler.\n"
-            "• <code>/liste</code> — Tekil eklediğiniz ürünleri listeler.\n"
+            "• <code>/liste [site]</code> — Tekil eklediğiniz ürünleri (veya tek bir siteyi) listeler.\n"
             "• <code>/oran &lt;id&gt; &lt;yüzde&gt;</code> — Tekil ürün indirim oranını değiştirir.\n"
             "• <code>/sifirla &lt;id&gt;</code> — Güncel fiyatı yeni başlangıç fiyatı yapar.\n"
             "• <code>/sil &lt;id&gt;</code> — Tekil ürünü takipten çıkarır.\n\n"
@@ -375,16 +451,42 @@ class PriceTrackerBot:
         if await self._reject_if_unauthorized(update):
             return
         msg = update.effective_message
-        products = self.storage.list_products(update.effective_chat.id)
+        site_filter: str | None = None
+        if context.args:
+            site_filter = resolve_site_alias(context.args[0])
+            if site_filter is None:
+                await msg.reply_text(
+                    "⚠️ Bilinmeyen site adı. Örnek: <code>/liste akakce</code>, "
+                    "<code>/liste gaming</code>, <code>/liste vatan</code>, <code>/liste itopya</code>",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+
+        products = self.storage.list_products(
+            update.effective_chat.id, site=site_filter
+        )
         if not products:
+            if site_filter is not None:
+                sname = SITE_DISPLAY_NAMES.get(site_filter, site_filter)
+                await msg.reply_text(
+                    f"📭 <b>{html.escape(sname)}</b> için tekil takip edilen ürün yok.\n"
+                    f"DDR5 RAM listesi için: <code>/site {site_filter}</code>",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
             await msg.reply_text(
-                "📭 Henüz takip edilen ürün yok.\n"
-                "Eklemek için: <code>/ekle &lt;link&gt; 10</code>",
+                "📭 Henüz tekil takip edilen ürün yok.\n"
+                "Eklemek için: <code>/ekle &lt;link&gt; 30</code>",
                 parse_mode=ParseMode.HTML,
             )
             return
 
-        header = f"📋 <b>Takip Edilen Ürünler ({len(products)} adet)</b>"
+        title_suffix = (
+            f" — {SITE_DISPLAY_NAMES.get(site_filter, site_filter)}"
+            if site_filter is not None
+            else ""
+        )
+        header = f"📋 <b>Takip Edilen Ürünler{html.escape(title_suffix)} ({len(products)} adet)</b>"
         blocks = [header] + [_format_product_card_html(p) for p in products]
         for chunk in _chunk_messages(blocks):
             await msg.reply_text(
@@ -539,24 +641,30 @@ class PriceTrackerBot:
         chat_id = update.effective_chat.id
         watch = self.storage.get_ddr5_watch(chat_id)
 
-        capacity_filter: int | None = None
-        if context.args:
-            raw_cap = context.args[0].lower().replace("gb", "").strip()
-            if raw_cap.isdigit() and int(raw_cap) in TARGET_DDR5_CAPACITIES_GB:
-                capacity_filter = int(raw_cap)
-            else:
+        site_filter, capacity_filter, err_msg = parse_ddr5_filter_args(
+            list(context.args)
+        )
+        if err_msg is not None:
+            await msg.reply_text(err_msg, parse_mode=ParseMode.HTML)
+            return
+
+        items = self.storage.list_ddr5_items(
+            chat_id, capacity_gb=capacity_filter, site=site_filter
+        )
+        if not items:
+            if site_filter is not None or capacity_filter is not None:
+                parts = []
+                if site_filter is not None:
+                    parts.append(SITE_DISPLAY_NAMES.get(site_filter, site_filter))
+                if capacity_filter is not None:
+                    parts.append(f"{capacity_filter} GB")
                 await msg.reply_text(
-                    "⚠️ Kapasite olarak <code>16</code>, <code>24</code>, "
-                    "<code>32</code> veya <code>48</code> yazabilirsiniz.\n"
-                    "Örnek: <code>/ddr5liste 32</code>",
+                    f"📭 <b>{html.escape(' / '.join(parts))}</b> için kayıtlı DDR5 RAM bulunamadı.",
                     parse_mode=ParseMode.HTML,
                 )
                 return
-
-        items = self.storage.list_ddr5_items(chat_id, capacity_gb=capacity_filter)
-        if not items:
             await msg.reply_text(
-                "📭 Henüz kayıtlı DDR5 RAM bulunmuyor. Başlatmak için <code>/ddr5 10</code> yazın.",
+                "📭 Henüz kayıtlı DDR5 RAM bulunmuyor. Başlatmak için <code>/ddr5 30</code> yazın.",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -567,7 +675,7 @@ class PriceTrackerBot:
             else "Duraklatıldı (/ddr5 ile açabilirsiniz)"
         )
 
-        if capacity_filter is None:
+        if capacity_filter is None and site_filter is None:
             stats = self.storage.get_ddr5_stats(chat_id)
             cap_summary = " | ".join(
                 f"{cap}GB: <b>{stats['by_capacity'].get(str(cap), 0)}</b>"
@@ -602,9 +710,9 @@ class PriceTrackerBot:
                         f"<b>{format_price_tr(item.last_price)}</b>{drop_tag}"
                     )
             lines.append(
-                "\n<i>Belirli bir kapasitenin tüm listesi için: "
-                "<code>/ddr5liste 16</code>, <code>/ddr5liste 24</code>, "
-                "<code>/ddr5liste 32</code>, <code>/ddr5liste 48</code></i>"
+                "\n<i>Kapasiteye veya siteye göre filtrelemek için: "
+                "<code>/ddr5liste 32</code>, <code>/site akakce</code>, "
+                "<code>/site akakce 32</code>, <code>/site gaming</code></i>"
             )
             for chunk in _chunk_messages(["\n".join(lines)]):
                 await msg.reply_text(
@@ -612,9 +720,16 @@ class PriceTrackerBot:
                 )
             return
 
-        # Belirli bir kapasite filtrelendiyse en ucuzdan pahalıya listele
+        # Site ve/veya kapasite filtrelendiyse en ucuzdan pahalıya listele
+        title_parts: list[str] = []
+        if site_filter is not None:
+            title_parts.append(SITE_DISPLAY_NAMES.get(site_filter, site_filter))
+        if capacity_filter is not None:
+            title_parts.append(f"{capacity_filter} GB")
+        filter_label = " · ".join(title_parts)
+
         header = (
-            f"🧠 <b>{capacity_filter} GB DDR5 RAM Listesi ({len(items)} adet)</b>\n"
+            f"🧠 <b>{html.escape(filter_label)} DDR5 RAM Listesi ({len(items)} adet)</b>\n"
             f"<b>Durum:</b> {status_text}"
         )
         blocks = [header]
@@ -626,19 +741,94 @@ class PriceTrackerBot:
                 if drop > 0.05
                 else (f"📈 {_format_percent_tr(abs(drop))}" if drop < -0.05 else "➖")
             )
+            cap_badge = f" [{item.capacity_gb}GB]" if capacity_filter is None else ""
+            site_badge = f" [{html.escape(sname)}]" if site_filter is None else ""
             blocks.append(
-                f'<b>{idx}.</b> [{html.escape(sname)}] '
+                f"<b>{idx}.</b>{site_badge}{cap_badge} "
                 f'<a href="{html.escape(item.url, quote=True)}">{html.escape(item.title)}</a>\n'
                 f"   İlk: {format_price_tr(item.initial_price)} | "
                 f"Güncel: <b>{format_price_tr(item.last_price)}</b> ({change})"
             )
         if len(items) > 40:
-            blocks.append(f"<i>... ve {len(items) - 40} ürün daha takip ediliyor.</i>")
+            blocks.append(
+                f"<i>... ve {len(items) - 40} ürün daha takip ediliyor. "
+                "Daraltmak için kapasite ekleyin (ör. <code>/site akakce 32</code>).</i>"
+            )
 
         for chunk in _chunk_messages(blocks):
             await msg.reply_text(
                 chunk, parse_mode=ParseMode.HTML, disable_web_page_preview=True
             )
+
+    async def cmd_site(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Siteye göre hızlı sorgulama: /site, /site akakce, /site akakce 32."""
+        if await self._reject_if_unauthorized(update):
+            return
+        msg = update.effective_message
+        chat_id = update.effective_chat.id
+
+        if not context.args:
+            ddr5_stats = self.storage.get_ddr5_stats(chat_id)
+            single_products = self.storage.list_products(chat_id)
+            single_by_site: dict[str, int] = {}
+            for prod in single_products:
+                single_by_site[prod.site] = single_by_site.get(prod.site, 0) + 1
+
+            lines = ["🏪 <b>Siteye Göre Takip Özeti</b>\n"]
+            for site_key, display_name in SITE_DISPLAY_NAMES.items():
+                ddr5_cnt = ddr5_stats["by_site"].get(site_key, 0)
+                single_cnt = single_by_site.get(site_key, 0)
+                if ddr5_cnt > 0 or single_cnt > 0:
+                    lines.append(
+                        f"• <b>{html.escape(display_name)}</b>: "
+                        f"{ddr5_cnt} DDR5 RAM, {single_cnt} tekil ürün → "
+                        f"<code>/site {site_key}</code>"
+                    )
+                else:
+                    lines.append(
+                        f"• {html.escape(display_name)}: 0 ürün"
+                    )
+            lines.append(
+                "\n<b>Kullanım örnekleri:</b>\n"
+                "• <code>/site akakce</code> — Akakçe'deki tüm DDR5 RAM'ler\n"
+                "• <code>/site akakce 32</code> — Akakçe'deki 32 GB DDR5 RAM'ler\n"
+                "• <code>/site gaming</code> — Gaming.Gen.TR'deki DDR5 RAM'ler\n"
+                "• <code>/site gaming 16</code> — Gaming.Gen.TR'deki 16 GB DDR5 RAM'ler"
+            )
+            await msg.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+            return
+
+        # Argüman varsa doğrudan DDR5 + tekil site sorgusunu çalıştır
+        site_filter, capacity_filter, err_msg = parse_ddr5_filter_args(
+            list(context.args)
+        )
+        if err_msg is not None:
+            await msg.reply_text(err_msg, parse_mode=ParseMode.HTML)
+            return
+
+        if site_filter is None:
+            await msg.reply_text(
+                "Lütfen bir site adı belirtin. Örnek: <code>/site akakce 32</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        # Önce DDR5 RAM listesini göster
+        await self.cmd_ddr5_list(update, context)
+
+        # Kapasite filtresi yoksa o siteye ait tekil eklenmiş ürünleri de göster
+        if capacity_filter is None:
+            single_items = self.storage.list_products(chat_id, site=site_filter)
+            if single_items:
+                sname = SITE_DISPLAY_NAMES.get(site_filter, site_filter)
+                header = f"🔗 <b>{html.escape(sname)} Tekil Ürünler ({len(single_items)} adet)</b>"
+                blocks = [header] + [_format_product_card_html(p) for p in single_items]
+                for chunk in _chunk_messages(blocks):
+                    await msg.reply_text(
+                        chunk, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+                    )
 
     async def cmd_ddr5_percent(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -919,8 +1109,9 @@ class PriceTrackerBot:
 async def _post_init(application: Application) -> None:
     commands = [
         BotCommand("basla", "Botu başlat ve DDR5 RAM takibini kur"),
+        BotCommand("site", "Siteye göre sorgula: /site akakce 32"),
         BotCommand("ddr5", "DDR5 (16/24/32/48 GB) RAM takibini aç ve tara"),
-        BotCommand("ddr5liste", "Takip edilen DDR5 RAM'leri gör"),
+        BotCommand("ddr5liste", "DDR5 RAM listesi: /ddr5liste [site] [kapasite]"),
         BotCommand("ddr5oran", "DDR5 RAM indirim yüzdesini değiştir"),
         BotCommand("ddr5kapat", "DDR5 RAM otomatik takibini durdur"),
         BotCommand("ekle", "Tekil ürün ekle: /ekle <link> <yüzde>"),
@@ -955,6 +1146,7 @@ def build_application(
     application.add_handler(CommandHandler(["start", "basla"], tracker_bot.cmd_start))
     application.add_handler(CommandHandler(["help", "yardim"], tracker_bot.cmd_help))
     application.add_handler(CommandHandler("id", tracker_bot.cmd_id))
+    application.add_handler(CommandHandler("site", tracker_bot.cmd_site))
     application.add_handler(CommandHandler("ddr5", tracker_bot.cmd_ddr5))
     application.add_handler(CommandHandler("ddr5liste", tracker_bot.cmd_ddr5_list))
     application.add_handler(CommandHandler("ddr5oran", tracker_bot.cmd_ddr5_percent))

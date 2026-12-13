@@ -57,10 +57,10 @@ async def run_once(config: Config) -> dict[str, int]:
                 migrated_chats,
             )
 
-        if storage.get_meta("commands_registered") != "1":
+        if storage.get_meta("commands_registered") != "2":
             try:
                 await _post_init(app)
-                storage.set_meta("commands_registered", "1")
+                storage.set_meta("commands_registered", "2")
             except Exception:  # noqa: BLE001
                 LOGGER.warning("Bot komut menüsü kaydedilemedi, devam ediliyor.")
 

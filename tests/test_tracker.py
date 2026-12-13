@@ -2,7 +2,12 @@
 
 from pathlib import Path
 
-from fiyat_takip.bot import _parse_percent, build_application
+from fiyat_takip.bot import (
+    _parse_percent,
+    build_application,
+    parse_ddr5_filter_args,
+    resolve_site_alias,
+)
 from fiyat_takip.config import Config
 from fiyat_takip.storage import ProductStorage
 from fiyat_takip.tracker import (
@@ -298,5 +303,44 @@ def test_migrate_ddr5_drop_percent_once(tmp_path: Path):
     storage.update_ddr5_drop_percent(101, 10.0)
     assert storage.migrate_ddr5_drop_percent_once(10.0, 30.0, "mig_to_30") == []
     assert storage.get_ddr5_watch(101).drop_percent == 10.0
+
+
+def test_resolve_site_alias_and_filter_args():
+    assert resolve_site_alias("akakçe") == "akakce"
+    assert resolve_site_alias("Akakce") == "akakce"
+    assert resolve_site_alias("gaming") == "gaminggentr"
+    assert resolve_site_alias("gaming.gen.tr") == "gaminggentr"
+    assert resolve_site_alias("vatan") == "vatanbilgisayar"
+    assert resolve_site_alias("İtopya") == "itopya"
+    assert resolve_site_alias("hb") == "hepsiburada"
+    assert resolve_site_alias("bilinmeyen") is None
+
+    assert parse_ddr5_filter_args(["akakce", "32"]) == ("akakce", 32, None)
+    assert parse_ddr5_filter_args(["32gb", "gaming"]) == ("gaminggentr", 32, None)
+    assert parse_ddr5_filter_args(["vatan"]) == ("vatanbilgisayar", None, None)
+    assert parse_ddr5_filter_args(["48"]) == (None, 48, None)
+    _, _, err = parse_ddr5_filter_args(["64"])
+    assert err is not None
+    _, _, err2 = parse_ddr5_filter_args(["xyz"])
+    assert err2 is not None
+
+
+def test_storage_site_filtering(tmp_path: Path):
+    storage = ProductStorage(tmp_path / "site_filter.db")
+    storage.enable_ddr5_watch(10, 30.0)
+    storage.upsert_ddr5_scan_item(
+        10, "akakce", "https://akakce.com/1", "RAM A 32GB DDR5", 32, 15000.0, 30.0
+    )
+    storage.upsert_ddr5_scan_item(
+        10, "gaminggentr", "https://gaming.gen.tr/1", "RAM B 32GB DDR5", 32, 16000.0, 30.0
+    )
+    storage.upsert_ddr5_scan_item(
+        10, "akakce", "https://akakce.com/2", "RAM C 16GB DDR5", 16, 8000.0, 30.0
+    )
+
+    assert len(storage.list_ddr5_items(10, site="akakce")) == 2
+    assert len(storage.list_ddr5_items(10, site="akakce", capacity_gb=32)) == 1
+    assert len(storage.list_ddr5_items(10, site="gaminggentr")) == 1
+    assert len(storage.list_ddr5_items(10, site="vatanbilgisayar")) == 0
 
 
