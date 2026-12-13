@@ -2,9 +2,9 @@ name: Fiyat Takip Botu (10 Dakikada Bir)
 
 on:
   schedule:
-    # Her 10 dakikada bir otomatik çalışır
-    - cron: "*/10 * * * *"
-  # GitHub Actions sekmesinden tek tıkla manuel test edebilmek için
+    # Her 10 dakikada bir otomatik tarama (UTC)
+    - cron: '*/10 * * * *'
+  # GitHub Actions sekmesinden veya cron-job.org API'sinden tetiklemek için
   workflow_dispatch:
 
 concurrency:
