@@ -37,7 +37,7 @@ from fiyat_takip.tracker import (
 )
 
 LOGGER = logging.getLogger("fiyat_takip")
-DEFAULT_DROP_PERCENT = 10.0
+DEFAULT_DROP_PERCENT = 30.0
 ERROR_ALERT_THRESHOLD = 3
 
 
@@ -347,7 +347,7 @@ class PriceTrackerBot:
             else "♻️ <b>Bu ürün zaten listenizdeydi, indirim oranı güncellendi!</b>"
         )
         default_note = (
-            "\n<i>(Yüzde belirtmediğiniz için varsayılan %10 seçildi; "
+            f"\n<i>(Yüzde belirtmediğiniz için varsayılan {_format_percent_tr(DEFAULT_DROP_PERCENT)} seçildi; "
             f"değiştirmek için <code>/oran {product.id} 15</code> yazabilirsiniz.)</i>"
             if used_default_percent
             else ""

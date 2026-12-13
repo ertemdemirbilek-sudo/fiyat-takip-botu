@@ -46,6 +46,17 @@ async def run_once(config: Config) -> dict[str, int]:
     }
 
     async with app:
+        migrated_chats = storage.migrate_ddr5_drop_percent_once(
+            old_default=10.0,
+            new_default=DEFAULT_DROP_PERCENT,
+            migration_key="ddr5_drop_migrated_to_30_v1",
+        )
+        if migrated_chats:
+            LOGGER.info(
+                "Mevcut DDR5 takip oranı %%30 olarak güncellendi: %s",
+                migrated_chats,
+            )
+
         if storage.get_meta("commands_registered") != "1":
             try:
                 await _post_init(app)
@@ -143,11 +154,28 @@ async def run_once(config: Config) -> dict[str, int]:
                 else:
                     LOGGER.info("  - %s: %d adet DDR5 RAM bulundu", site_name, len(res.items))
 
-            # TELEGRAM_CHAT_ID ile ilk kez otomatik kurulduysa kullanıcıya özet mesaj at
+            # TELEGRAM_CHAT_ID ile ilk kez otomatik kurulduysa veya %30 + 12 sayfa
+            # güncellemesi tek seferlik uygulandıysa kullanıcıya özet mesaj at
+            notify_summary_chats: list[tuple[int, str]] = []
             if auto_initialized_chat is not None:
-                watch = storage.get_ddr5_watch(auto_initialized_chat)
+                notify_summary_chats.append(
+                    (auto_initialized_chat, "☁️ <b>GitHub Actions 7/24 Otomatik Takip Başladı!</b>\n\n")
+                )
+            for cid in migrated_chats:
+                if cid != auto_initialized_chat:
+                    notify_summary_chats.append(
+                        (
+                            cid,
+                            "⚙️ <b>Ayarlarınız Güncellendi!</b>\n"
+                            "• Akakçe taraması <b>12 sayfaya</b> çıkarıldı.\n"
+                            "• DDR5 RAM indirim bildirim oranı <b>%30</b> olarak ayarlandı.\n\n",
+                        )
+                    )
+
+            for target_chat_id, prefix_html in notify_summary_chats:
+                watch = storage.get_ddr5_watch(target_chat_id)
                 if watch is not None:
-                    ddr5_stats = storage.get_ddr5_stats(auto_initialized_chat)
+                    ddr5_stats = storage.get_ddr5_stats(target_chat_id)
                     summary_html = _format_ddr5_scan_summary_html(
                         scan_results=results,
                         stats=ddr5_stats,
@@ -157,15 +185,12 @@ async def run_once(config: Config) -> dict[str, int]:
                     )
                     try:
                         await app.bot.send_message(
-                            chat_id=auto_initialized_chat,
-                            text=(
-                                "☁️ <b>GitHub Actions 7/24 Otomatik Takip Başladı!</b>\n\n"
-                                + summary_html
-                            ),
+                            chat_id=target_chat_id,
+                            text=prefix_html + summary_html,
                             parse_mode=ParseMode.HTML,
                         )
                     except Exception:  # noqa: BLE001
-                        LOGGER.exception("İlk kurulum özeti gönderilemedi.")
+                        LOGGER.exception("Güncelleme özeti gönderilemedi.")
         elif not storage.get_active_ddr5_watches() and not storage.get_all_products():
             LOGGER.info(
                 "Henüz kayıtlı sohbet yok. Telegram'dan botunuza /start yazın; "

@@ -103,7 +103,7 @@ class ProductStorage:
 
                 CREATE TABLE IF NOT EXISTS ddr5_watches (
                     chat_id INTEGER PRIMARY KEY,
-                    drop_percent REAL NOT NULL DEFAULT 10.0,
+                    drop_percent REAL NOT NULL DEFAULT 30.0,
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -403,7 +403,7 @@ class ProductStorage:
             last_checked_at=str(row["last_checked_at"]),
         )
 
-    def enable_ddr5_watch(self, chat_id: int, drop_percent: float = 10.0) -> Ddr5Watch:
+    def enable_ddr5_watch(self, chat_id: int, drop_percent: float = 30.0) -> Ddr5Watch:
         now = _utc_now_iso()
         with self._connect() as conn:
             existing = conn.execute(
@@ -650,3 +650,43 @@ class ProductStorage:
 
     def set_meta_int(self, key: str, value: int) -> None:
         self.set_meta(key, str(value))
+
+    def migrate_ddr5_drop_percent_once(
+        self,
+        old_default: float,
+        new_default: float,
+        migration_key: str,
+    ) -> list[int]:
+        """Tek seferlik olarak eski varsayılan indirim oranını yeni orana günceller."""
+        if self.get_meta(migration_key) == "1":
+            return []
+        now = _utc_now_iso()
+        migrated_chats: list[int] = []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT chat_id FROM ddr5_watches WHERE ABS(drop_percent - ?) < 0.01",
+                (old_default,),
+            ).fetchall()
+            for row in rows:
+                cid = int(row["chat_id"])
+                migrated_chats.append(cid)
+                conn.execute(
+                    """
+                    UPDATE ddr5_watches
+                    SET drop_percent = ?, updated_at = ?
+                    WHERE chat_id = ?
+                    """,
+                    (new_default, now, cid),
+                )
+                conn.execute(
+                    "UPDATE ddr5_items SET last_alerted_price = NULL WHERE chat_id = ?",
+                    (cid,),
+                )
+            conn.execute(
+                """
+                INSERT INTO bot_meta (key, value) VALUES (?, '1')
+                ON CONFLICT(key) DO UPDATE SET value = '1'
+                """,
+                (migration_key,),
+            )
+        return migrated_chats

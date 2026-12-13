@@ -515,9 +515,9 @@ async def scan_protected_site_ddr5(
 async def scan_akakce_ddr5(
     client: httpx.AsyncClient,
     target_capacities: frozenset[int] = TARGET_DDR5_CAPACITIES_GB,
-    max_pages: int = 5,
+    max_pages: int = 12,
 ) -> SiteScanResult:
-    """Akakçe DDR5 RAM sayfalarını (ilk 5 sayfa) tarar."""
+    """Akakçe DDR5 RAM sayfalarını (ilk 12 sayfa) tarar."""
     seen_urls: set[str] = set()
     collected: list[CatalogRamItem] = []
 

@@ -263,17 +263,40 @@ def test_run_once_auto_enables_ddr5_and_notifies_on_drop(tmp_path: Path, monkeyp
     assert len(sent_messages) == 1
     assert "GitHub Actions" in sent_messages[0]["text"]
 
-    # 2. Tur: fiyat %15 düştü (8.500 TL) -> indirim bildirimi gider!
+    # 2. Tur: fiyat %15 düştü (8.500 TL) -> hedef %30 olduğu için henüz bildirim yok
     prices[0] = 8500.0
     s2 = asyncio.run(run_once_mod.run_once(cfg))
-    assert s2["ddr5_new"] == 0
-    assert s2["ddr5_notified"] == 1
+    assert s2["ddr5_notified"] == 0
+    assert len(sent_messages) == 1
+
+    # 3. Tur: fiyat %31 düştü (6.900 TL) -> indirim bildirimi gider!
+    prices[0] = 6900.0
+    s3 = asyncio.run(run_once_mod.run_once(cfg))
+    assert s3["ddr5_new"] == 0
+    assert s3["ddr5_notified"] == 1
     assert len(sent_messages) == 2
     assert "FİYATI DÜŞTÜ" in sent_messages[1]["text"]
 
-    # 3. Tur: fiyat hala 8.500 TL -> tekrar spam atılmaz
-    s3 = asyncio.run(run_once_mod.run_once(cfg))
-    assert s3["ddr5_notified"] == 0
+    # 4. Tur: fiyat hala 6.900 TL -> tekrar spam atılmaz
+    s4 = asyncio.run(run_once_mod.run_once(cfg))
+    assert s4["ddr5_notified"] == 0
     assert len(sent_messages) == 2
+
+
+def test_migrate_ddr5_drop_percent_once(tmp_path: Path):
+    storage = ProductStorage(tmp_path / "mig.db")
+    storage.enable_ddr5_watch(chat_id=101, drop_percent=10.0)
+    storage.enable_ddr5_watch(chat_id=202, drop_percent=20.0)
+
+    migrated = storage.migrate_ddr5_drop_percent_once(10.0, 30.0, "mig_to_30")
+    assert migrated == [101]
+    assert storage.get_ddr5_watch(101).drop_percent == 30.0
+    # Kullanıcının özel ayarladığı %20 dokunulmadan kalır
+    assert storage.get_ddr5_watch(202).drop_percent == 20.0
+
+    # İkinci çağrıda tekrar çalışmaz (kullanıcı sonra /ddr5oran 10 yaparsa bozulmaz)
+    storage.update_ddr5_drop_percent(101, 10.0)
+    assert storage.migrate_ddr5_drop_percent_once(10.0, 30.0, "mig_to_30") == []
+    assert storage.get_ddr5_watch(101).drop_percent == 10.0
 
 
