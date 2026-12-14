@@ -344,3 +344,33 @@ def test_storage_site_filtering(tmp_path: Path):
     assert len(storage.list_ddr5_items(10, site="vatanbilgisayar")) == 0
 
 
+def test_run_once_with_retries_recovers_from_transient_timeout(tmp_path: Path, monkeypatch):
+    import asyncio
+    from telegram.error import TimedOut
+    import run_once as run_once_mod
+
+    cfg = Config(
+        telegram_bot_token="123456:TEST_TOKEN",
+        check_interval_minutes=10,
+        db_path=tmp_path / "retry.db",
+        allowed_user_ids=frozenset(),
+        request_timeout_seconds=10.0,
+        request_delay_seconds=0.0,
+    )
+
+    calls = {"count": 0}
+
+    async def flaky_run_once(_cfg):
+        calls["count"] += 1
+        if calls["count"] < 2:
+            raise TimedOut("transient")
+        return {"ok": 1}
+
+    monkeypatch.setattr(run_once_mod, "run_once", flaky_run_once)
+    res = asyncio.run(
+        run_once_mod.run_once_with_retries(cfg, max_attempts=3, retry_delay_seconds=0.0)
+    )
+    assert res == {"ok": 1}
+    assert calls["count"] == 2
+
+

@@ -14,7 +14,7 @@ import sys
 from types import SimpleNamespace
 
 from telegram.constants import ParseMode
-from telegram.error import Conflict
+from telegram.error import Conflict, NetworkError, TimedOut
 
 from fiyat_takip.bot import (
     DEFAULT_DROP_PERCENT,
@@ -76,6 +76,12 @@ async def run_once(config: Config) -> dict[str, int]:
                 "Fiyat taramasına devam ediliyor..."
             )
             updates = []
+        except (TimedOut, NetworkError) as exc:
+            LOGGER.warning(
+                "Telegram geçici ağ hatası (get_updates atlandı, taramaya devam ediliyor): %s",
+                exc,
+            )
+            updates = []
 
         for upd in updates:
             try:
@@ -91,7 +97,7 @@ async def run_once(config: Config) -> dict[str, int]:
                 await app.bot.get_updates(
                     offset=updates[-1].update_id + 1, timeout=0
                 )
-            except Conflict:
+            except (Conflict, TimedOut, NetworkError):
                 pass
 
         # 2. İsteğe bağlı TELEGRAM_CHAT_ID verilmişse ilk çalıştırmada DDR5 takibini otomatik aç
@@ -201,6 +207,31 @@ async def run_once(config: Config) -> dict[str, int]:
     return stats
 
 
+async def run_once_with_retries(
+    config: Config,
+    max_attempts: int = 3,
+    retry_delay_seconds: float = 3.0,
+) -> dict[str, int] | None:
+    """Geçici Telegram ağ/zaman aşımı hatalarında yeniden dener."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return await run_once(config)
+        except (TimedOut, NetworkError) as exc:
+            LOGGER.warning(
+                "Geçici Telegram ağ hatası (deneme %d/%d): %s",
+                attempt,
+                max_attempts,
+                exc,
+            )
+            if attempt < max_attempts:
+                await asyncio.sleep(retry_delay_seconds * attempt)
+    LOGGER.warning(
+        "Telegram API %d denemede de yanıt vermedi; bir sonraki turda tekrar denenecek.",
+        max_attempts,
+    )
+    return None
+
+
 def main() -> None:
     logging.basicConfig(
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -214,7 +245,7 @@ def main() -> None:
         print(f"[HATA] {err}")
         sys.exit(1)
 
-    asyncio.run(run_once(config))
+    asyncio.run(run_once_with_retries(config))
 
 
 if __name__ == "__main__":
